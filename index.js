@@ -1074,6 +1074,186 @@ app.patch("/api/bookings/:id", requireAuth, async (req, res) => {
 });
 
 // =====================================
+// REVIEWS
+// =====================================
+
+// Recalculate a studio's average rating and review count.
+async function updateStudioRating(studioId) {
+  const result = await reviewsCollection
+    .aggregate([
+      { $match: { studioId } },
+      {
+        $group: {
+          _id: "$studioId",
+          average: { $avg: "$rating" },
+          count: { $sum: 1 },
+        },
+      },
+    ])
+    .toArray();
+
+  const average = result[0] ? Number(result[0].average.toFixed(1)) : 0;
+  const count = result[0] ? result[0].count : 0;
+
+  await studiosCollection.updateOne(
+    { _id: new ObjectId(studioId) },
+    { $set: { rating: average, reviewCount: count } },
+  );
+}
+
+// GET /api/reviews/:studioId
+app.get("/api/reviews/:studioId", async (req, res) => {
+  try {
+    const reviews = await reviewsCollection
+      .find({ studioId: req.params.studioId })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    return res.status(200).json({
+      success: true,
+      data: reviews.map((review) => ({
+        ...review,
+        _id: review._id.toString(),
+      })),
+    });
+  } catch (error) {
+    console.error("Get reviews error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load reviews.",
+    });
+  }
+});
+
+// POST /api/reviews
+app.post("/api/reviews", requireAuth, async (req, res) => {
+  try {
+    const { studioId, comment } = req.body || {};
+    const rating = Number(req.body?.rating);
+
+    if (!studioId || !ObjectId.isValid(String(studioId))) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select a valid studio.",
+      });
+    }
+
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({
+        success: false,
+        message: "Rating must be between 1 and 5.",
+      });
+    }
+
+    if (typeof comment !== "string" || comment.trim().length < 10) {
+      return res.status(400).json({
+        success: false,
+        message: "Your review must be at least 10 characters.",
+      });
+    }
+
+    const studio = await studiosCollection.findOne({
+      _id: new ObjectId(String(studioId)),
+    });
+
+    if (!studio) {
+      return res.status(404).json({
+        success: false,
+        message: "Studio not found.",
+      });
+    }
+
+    if (studio.ownerId === req.user.id || studio.ownerEmail === req.user.email) {
+      return res.status(400).json({
+        success: false,
+        message: "You can't review your own studio.",
+      });
+    }
+
+    const alreadyReviewed = await reviewsCollection.findOne({
+      studioId: String(studioId),
+      userId: req.user.id,
+    });
+
+    if (alreadyReviewed) {
+      return res.status(409).json({
+        success: false,
+        message: "You have already reviewed this studio.",
+      });
+    }
+
+    const newReview = {
+      studioId: String(studioId),
+      userId: req.user.id,
+      userName: req.user.name || "Anonymous",
+      userEmail: req.user.email,
+      rating,
+      comment: comment.trim().slice(0, 1000),
+      createdAt: new Date(),
+    };
+
+    const result = await reviewsCollection.insertOne(newReview);
+    await updateStudioRating(String(studioId));
+
+    return res.status(201).json({
+      success: true,
+      message: "Review posted.",
+      data: { _id: result.insertedId.toString(), ...newReview },
+    });
+  } catch (error) {
+    console.error("Create review error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to post review.",
+    });
+  }
+});
+
+// DELETE /api/reviews/:id
+app.delete("/api/reviews/:id", requireAuth, async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid review ID.",
+      });
+    }
+
+    const review = await reviewsCollection.findOne({ _id: new ObjectId(id) });
+
+    if (!review) {
+      return res.status(404).json({
+        success: false,
+        message: "Review not found.",
+      });
+    }
+
+    if (review.userId !== req.user.id && review.userEmail !== req.user.email) {
+      return res.status(403).json({
+        success: false,
+        message: "You can only delete your own review.",
+      });
+    }
+
+    await reviewsCollection.deleteOne({ _id: review._id });
+    await updateStudioRating(review.studioId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Review deleted.",
+    });
+  } catch (error) {
+    console.error("Delete review error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to delete review.",
+    });
+  }
+});
+
+// =====================================
 // WISHLIST ROUTES (PROTECTED)
 // =====================================
 
