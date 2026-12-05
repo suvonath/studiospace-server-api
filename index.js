@@ -30,6 +30,7 @@ const database = client.db("studiospace");
 const studiosCollection = database.collection("studios");
 const bookingsCollection = database.collection("bookings");
 const wishlistCollection = database.collection("wishlist");
+const reviewsCollection = database.collection("reviews");
 
 // =====================================
 // MIDDLEWARE
@@ -64,7 +65,9 @@ function setJwtCookie(res, token) {
   res.cookie(JWT_COOKIE_NAME, token, {
     httpOnly: true,
     secure: isProduction,
-    sameSite: isProduction ? "none" : "lax",
+    // The client calls this API through the Next.js proxy (same site),
+    // so "lax" works both locally and in production.
+    sameSite: "lax",
     maxAge: 7 * 24 * 60 * 60 * 1000,
     path: "/",
   });
@@ -272,45 +275,13 @@ app.get("/health", (req, res) => {
   });
 });
 
-app.post("/api/auth/jwt", async (req, res) => {
-  try {
-    const session = await auth.api.getSession({
-      headers: fromNodeHeaders(req.headers),
-    });
-
-    if (!session?.user) {
-      return res.status(401).json({
-        success: false,
-        message: "Unauthorized: No active session found.",
-      });
-    }
-
-    const token = signAuthToken(session.user);
-    setJwtCookie(res, token);
-
-    return res.status(200).json({
-      success: true,
-      message: "JWT session cookie issued.",
-      user: {
-        id: session.user.id,
-        name: session.user.name,
-        email: session.user.email,
-      },
-    });
-  } catch (error) {
-    console.error("Issue JWT error:", error);
-    return res.status(401).json({
-      success: false,
-      message: "Unauthorized: Failed to issue JWT.",
-    });
-  }
-});
-
-app.post("/api/auth/logout", (req, res) => {
+// Clears the JWT cookie. Called by the client when the user logs out.
+// (Not under /api/auth because those routes belong to Better Auth.)
+app.post("/api/logout", (req, res) => {
   res.clearCookie(JWT_COOKIE_NAME, {
     httpOnly: true,
     secure: isProduction,
-    sameSite: isProduction ? "none" : "lax",
+    sameSite: "lax",
     path: "/",
   });
   return res.status(200).json({
@@ -1057,19 +1028,17 @@ app.post("/api/wishlist/toggle", requireAuth, async (req, res) => {
 // START SERVER
 // =====================================
 
-async function startServer() {
-  try {
-    await connectToMongoDB();
+connectToMongoDB().catch(() => {
+  // The error is already logged. The driver will retry on the next query.
+});
 
-    app.listen(port, () => {
-      console.log(`StudioSpace Server running on port ${port}`);
-      console.log(`API: http://localhost:${port}/api/studios`);
-    });
-  } catch (error) {
-    console.error("Failed to start server:", error);
-    process.exit(1);
-  }
+// On Vercel the app is exported and run as a serverless function,
+// so we only call app.listen() when running locally.
+if (!process.env.VERCEL) {
+  app.listen(port, () => {
+    console.log(`StudioSpace Server running on port ${port}`);
+    console.log(`API: http://localhost:${port}/api/studios`);
+  });
 }
 
-startServer();
-export default app
+export default app;
