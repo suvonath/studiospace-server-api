@@ -130,7 +130,17 @@ function validateStudioPayload(body) {
     imageUrl,
     amenities,
     overview,
+    gallery,
   } = body || {};
+
+  // Gallery is optional: a list of extra image URLs (max 6).
+  const galleryList = Array.isArray(gallery) ? gallery : [];
+  const validGallery = galleryList.every(
+    (url) => typeof url === "string" && /^https?:\/\/\S+$/i.test(url.trim()),
+  );
+  if (!validGallery || galleryList.length > 6) {
+    return { error: "Gallery must contain up to 6 valid image URLs." };
+  }
 
   if (
     typeof title !== "string" ||
@@ -186,6 +196,7 @@ function validateStudioPayload(body) {
       imageUrl: imageUrl.trim(),
       amenities: amenities.map((item) => item.trim()),
       overview: overview.trim(),
+      gallery: galleryList.map((url) => url.trim()),
     },
   };
 }
@@ -645,6 +656,12 @@ app.delete("/api/studios/:id", requireAuth, async (req, res) => {
     }
 
     await studiosCollection.deleteOne({ _id: existingStudio._id });
+
+    // Also remove everything that belongs to this studio.
+    const studioId = existingStudio._id.toString();
+    await bookingsCollection.deleteMany({ studioId });
+    await reviewsCollection.deleteMany({ studioId });
+    await wishlistCollection.deleteMany({ studioId });
 
     return res.status(200).json({
       success: true,
