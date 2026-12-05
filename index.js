@@ -3,8 +3,8 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import jwt from "jsonwebtoken";
 import "dotenv/config";
-import { MongoClient, ObjectId } from "mongodb";
-import { auth } from "./auth.js";
+import { ObjectId } from "mongodb";
+import { auth, client } from "./auth.js";
 import { fromNodeHeaders } from "better-auth/node";
 
 // =====================================
@@ -24,8 +24,6 @@ if (!process.env.MONGODB_URI) {
   throw new Error("MONGODB_URI is missing from environment variables");
 }
 
-const client = new MongoClient(process.env.MONGODB_URI);
-
 const database = client.db("studiospace");
 const studiosCollection = database.collection("studios");
 const bookingsCollection = database.collection("bookings");
@@ -44,6 +42,22 @@ app.use(
 );
 app.use(cookieParser());
 app.use(express.json());
+
+// Make sure MongoDB is connected before handling a request.
+// connect() does nothing when we are already connected, and opens a
+// fresh connection if an earlier attempt failed (e.g. a network blip).
+app.use(async (req, res, next) => {
+  try {
+    await client.connect();
+    next();
+  } catch (error) {
+    console.error("MongoDB connection failed:", error);
+    res.status(503).json({
+      success: false,
+      message: "Database is not available right now. Please try again.",
+    });
+  }
+});
 
 // =====================================
 // JWT & AUTHENTICATION MIDDLEWARE
@@ -1362,7 +1376,7 @@ app.post("/api/wishlist/toggle", requireAuth, async (req, res) => {
 // =====================================
 
 connectToMongoDB().catch(() => {
-  // The error is already logged. The driver will retry on the next query.
+  // The error is already logged. The middleware above reconnects on the next request.
 });
 
 // On Vercel the app is exported and run as a serverless function,
