@@ -706,6 +706,17 @@ app.post("/api/bookings", requireAuth, async (req, res) => {
       });
     }
 
+    // Don't allow dates in the past. We compare with yesterday (UTC)
+    // so users in different time zones can still book "today".
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const yesterdayKey = yesterday.toISOString().slice(0, 10);
+    if (dateKey < yesterdayKey) {
+      return res.status(400).json({
+        success: false,
+        message: "You can't book a date in the past.",
+      });
+    }
+
     const startMinutes = parseTimeToMinutes(startTimeRaw);
     const endMinutes = parseTimeToMinutes(endTimeRaw);
 
@@ -730,6 +741,13 @@ app.post("/api/bookings", requireAuth, async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "Studio not found.",
+      });
+    }
+
+    if (studio.ownerId === req.user.id || studio.ownerEmail === req.user.email) {
+      return res.status(400).json({
+        success: false,
+        message: "You can't book your own studio.",
       });
     }
 
@@ -856,6 +874,117 @@ app.get("/api/bookings/mine", requireAuth, async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to fetch bookings.",
+    });
+  }
+});
+
+// =====================================
+// GET BOOKING REQUESTS FOR MY STUDIOS (HOST)
+// GET /api/bookings/host
+// =====================================
+
+app.get("/api/bookings/host", requireAuth, async (req, res) => {
+  try {
+    const bookings = await bookingsCollection
+      .find({
+        $or: [{ ownerId: req.user.id }, { ownerEmail: req.user.email }],
+      })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    return res.status(200).json({
+      success: true,
+      data: bookings.map((booking) => ({
+        ...booking,
+        _id: booking._id.toString(),
+      })),
+    });
+  } catch (error) {
+    console.error("Get host bookings error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch booking requests.",
+    });
+  }
+});
+
+// =====================================
+// CONFIRM BOOKING (HOST ONLY)
+// PATCH /api/bookings/:id/confirm
+// =====================================
+
+app.patch("/api/bookings/:id/confirm", requireAuth, async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid booking ID.",
+      });
+    }
+
+    const booking = await bookingsCollection.findOne({
+      _id: new ObjectId(id),
+    });
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found.",
+      });
+    }
+
+    const isHost =
+      booking.ownerId === req.user.id || booking.ownerEmail === req.user.email;
+
+    if (!isHost) {
+      return res.status(403).json({
+        success: false,
+        message: "Only the studio host can confirm this booking.",
+      });
+    }
+
+    if (booking.status !== "Pending") {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot confirm a booking with status "${booking.status}".`,
+      });
+    }
+
+    // Make sure no other confirmed booking overlaps this time slot.
+    const overlap = await bookingsCollection.findOne({
+      _id: { $ne: booking._id },
+      studioId: booking.studioId,
+      dateKey: booking.dateKey,
+      status: "Confirmed",
+      startMinutes: { $lt: booking.endMinutes },
+      endMinutes: { $gt: booking.startMinutes },
+    });
+
+    if (overlap) {
+      return res.status(409).json({
+        success: false,
+        message: "Another confirmed booking already uses this time slot.",
+      });
+    }
+
+    await bookingsCollection.updateOne(
+      { _id: booking._id },
+      { $set: { status: "Confirmed", updatedAt: new Date() } },
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking confirmed.",
+    });
+  } catch (error) {
+    console.error("Confirm booking error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to confirm booking.",
     });
   }
 });
