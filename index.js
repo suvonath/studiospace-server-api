@@ -885,10 +885,17 @@ app.get("/api/bookings/mine", requireAuth, async (req, res) => {
 
 app.get("/api/bookings/host", requireAuth, async (req, res) => {
   try {
-    const bookings = await bookingsCollection
+    // Only include bookings for studios the user still owns.
+    const myStudios = await studiosCollection
       .find({
         $or: [{ ownerId: req.user.id }, { ownerEmail: req.user.email }],
       })
+      .project({ _id: 1 })
+      .toArray();
+    const myStudioIds = myStudios.map((studio) => studio._id.toString());
+
+    const bookings = await bookingsCollection
+      .find({ studioId: { $in: myStudioIds } })
       .sort({ createdAt: -1 })
       .toArray();
 
